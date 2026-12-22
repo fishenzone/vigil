@@ -192,8 +192,8 @@ namespace Vigil
                 lock (gate)
                 {
                     long slot = r.Time - r.Time % WriterHistory.Step;
-                    // Retain late bytes for the session, never shift them into a newer frame.
-                    if (slot < delivered) { LateEvents++; Interlocked.Increment(ref badEvents); }
+                    // Retain the original interval. WriterHistory reconciles late bytes.
+                    if (slot < delivered) LateEvents++;
                     Bucket bucket;
                     if (!pending.TryGetValue(slot, out bucket))
                     {

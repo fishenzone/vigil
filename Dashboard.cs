@@ -545,7 +545,9 @@ namespace Vigil
             bool partial = current ? processes.Partial : spikes ? processes.History.SpikesPartial :
                 view == View.Recent ? !processes.Enabled || processes.History.RecentPartial : processes.History.Partial;
             string note = current ? (rows == null ? "Disk totals continue independently." :
-                Amount(processes.Bytes) + " in " + processes.Period.ToString("0.#") + " s  ·  System includes deferred writes") :
+                Amount(processes.Bytes) + " in " + processes.Period.ToString("0.#") + " s  ·  " +
+                (processes.History.DelayedBytes > 0 ? Amount(processes.History.DelayedBytes) + " in earlier intervals" :
+                    "System includes deferred writes")) :
                 spikes ? "Largest 2 s writes  ·  Local start time  ·  This session" :
                 view == View.Recent ? "Top writers in the last 15 minutes" : "Top writers since launch  ·  Includes exited processes";
             LabelAt(g, (partial ? "Partial  ·  " : "") + note, 48, 599, 13, partial ? Gold : Muted, false, 462);

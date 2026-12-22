@@ -135,6 +135,7 @@ namespace Vigil
                   writers.Rows(View.Spikes).Single().Bytes == 300 &&
                   writers.Rows(View.Recent).Single().Bytes == 300, "Startup counted an unfinished interval as complete");
             RollingLimit(start);
+            DelayedWriters(start);
             Check(DiskTrace.SameThread(100, 100) && !DiskTrace.SameThread(201, 200) &&
                 !DiskTrace.SameThread(0, 200), "Thread reuse or missing identity");
             Check(DiskTrace.Covers(0, 100) && DiskTrace.Covers(100, 100) &&
@@ -213,8 +214,15 @@ namespace Vigil
             Check(history.RecentPartial && !history.Partial && !history.SpikesPartial &&
                 history.Rows(View.Recent)[0].Bytes == 410 && history.Rows(View.Session)[0].Bytes == 420,
                 "Rolling capacity must expire only the oldest intervals");
+            history.Add(new[] {
+                new Writer { Pid=1, Started=1, Slot=start + 10 * WriterHistory.Step, Bytes=500, Late=true },
+                new Writer { Pid=1, Started=1, Slot=start + 11 * WriterHistory.Step, Bytes=100, Late=true }
+            }, 2, start + 421 * WriterHistory.Step);
+            Check(history.Observed(1, 1) == 1020 && history.SpikesPartial &&
+                history.Rows(View.Spikes)[0].Bytes == 101 && history.Rows(View.Recent)[0].Bytes == 509,
+                "Late correction crossed a partially evicted bucket");
             history.Expire(start + 921 * TimeSpan.TicksPerSecond);
-            Check(!history.RecentPartial && history.Rows(View.Recent)[0].Bytes == 409, "Stale capacity warning");
+            Check(!history.RecentPartial && history.Rows(View.Recent)[0].Bytes == 509, "Stale capacity warning");
             history.MarkGap(start + 921 * TimeSpan.TicksPerSecond);
             Check(history.RecentPartial && history.SpikesPartial && history.Partial, "Missing gap warning");
             history.Expire(start + 1821 * TimeSpan.TicksPerSecond);
@@ -227,6 +235,36 @@ namespace Vigil
             Check(!DiskTrace.ClockChanged(start, start + TimeSpan.TicksPerSecond / 2) &&
                 DiskTrace.ClockChanged(start, start - WriterHistory.Step) &&
                 DiskTrace.ClockChanged(start, start + WriterHistory.Step), "QPC and UTC discontinuity detection");
+        }
+
+        static void DelayedWriters(long start)
+        {
+            long step = WriterHistory.Step;
+            var history = new WriterHistory();
+            history.Add(Enumerable.Range(1, 5).Select(i => new Writer {
+                Pid = (uint)i, Started = 7, Slot = start + step, Bytes = i * 10
+            }), 2, start + 2 * step);
+            history.Add(new[] {
+                new Writer { Pid=1, Started=7, Slot=start, Bytes=25, Late=true },
+                new Writer { Pid=1, Started=7, Slot=start+step, Bytes=100, Late=true },
+                new Writer { Pid=1, Started=8, Slot=start+step, Bytes=80, Late=true },
+                new Writer { Pid=1, Started=7, Slot=start+2*step, Bytes=20 }
+            }, 2, start + 3*step);
+            var top = history.Rows(View.Spikes);
+            Check(top.Length == 4 && top[0].Bytes == 110 && top[0].Slot == start+step &&
+                top[1].Started == 8 && top[1].Bytes == 80, "Late updates lost or merged across lifetimes");
+            Check(history.Live.Single().Rate == 10 && history.Bytes == 20 && history.DelayedBytes == 205 &&
+                history.Observed(1, 7) == 155 && history.Rows(View.Recent)[0].Bytes == 155 &&
+                !history.SpikesPartial && !history.RecentPartial, "Delayed writes shifted into current frame");
+            history.Expire(start + 901 * TimeSpan.TicksPerSecond);
+            Check(history.Rows(View.Recent)[0].Bytes == 130, "Out-of-order interval did not expire");
+            history.Expire(start + 903 * TimeSpan.TicksPerSecond);
+            Check(history.Rows(View.Recent).Single().Bytes == 20 && history.Rows(View.Spikes)[0].Bytes == 110,
+                "Corrected interval left a residual or removed a session spike");
+            history.Add(new[] { new Writer { Pid=1, Started=7, Slot=start, Bytes=500, Late=true } },
+                2, start + 905 * TimeSpan.TicksPerSecond);
+            Check(history.Observed(1, 7) == 655 && history.Rows(View.Recent).Length == 0 &&
+                history.Live.Length == 0 && history.SpikesPartial, "Expired correction invented a spike");
         }
 
         [DllImport("kernel32.dll")]
@@ -267,14 +305,15 @@ namespace Vigil
                 trace.Receive(ref r);
                 var frame = trace.Take(start + 2 * step + DiskTrace.DeliveryDelay);
                 row = frame.Single(w => !w.Late);
-                Check(trace.Incomplete && row.Pid == 0 && row.Bytes == 4096 && row.Slot == start + step,
+                Check(!trace.Incomplete && row.Pid == 0 && row.Bytes == 4096 && row.Slot == start + step,
                     "Late event shifted into wrong interval");
                 var history = new WriterHistory();
                 history.Add(rows, 2, start + step + DiskTrace.DeliveryDelay);
                 history.Add(frame, 2, start + 2 * step + DiskTrace.DeliveryDelay);
                 Check(trace.LateEvents == 1 && history.Bytes == 4096 && history.Observed(0, 0) == 12288 &&
-                    history.Rows(View.Spikes).Length == 3 && history.Rows(View.Recent).Single(w => w.Pid == 0).Bytes == 8192,
-                    "Late events must contribute only to the session");
+                    history.Rows(View.Spikes).Length == 3 && history.Rows(View.Recent).Single(w => w.Pid == 0).Bytes == 12288 &&
+                    history.Rows(View.Spikes).Single(w => w.Pid == 0 && w.Slot == start).Bytes == 8192,
+                    "Late events must update their original bucket exactly once");
                 Check(trace.Take(start + 3 * step + DiskTrace.DeliveryDelay).Count == 0 &&
                     !trace.Incomplete && trace.Seconds == 2, "Empty frame or lingering loss");
                 // Simulate a burst through the native callback path without touching the disk.
@@ -549,6 +588,8 @@ namespace Vigil
                                 Console.WriteLine("Trace late events={0}, partial history={1}",
                                     app.WritersState.LateEvents, app.WritersState.History.Partial);
                                 Check(app.WritersState.Top != null && !app.WritersState.Partial, "No resumed disk frame");
+                                Check(!app.WritersState.History.SpikesPartial && !app.WritersState.History.RecentPartial,
+                                    "Live history has missing intervals");
                                 done = true;
                                 app.Close();
                             };
