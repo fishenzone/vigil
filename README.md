@@ -72,6 +72,6 @@ From this directory in Windows PowerShell, run `.\build.cmd test` to compile int
 | `.\bin\Checks.exe disk` (elevated) | Writes a 256 KiB local temporary file with write-through, verifies disk attribution to the test process and deletes the file on close. |
 | `.\bin\Checks.exe preview` | Tests a stalled battery source, saves the app window with process names to `bin\preview.png`, checks measurement, chart ranges, tray sampling and restore (including a temporary 256 KiB write when elevated), then exits. |
 | `.\bin\Checks.exe bench` (elevated) | Starts a separate app process, warms up for 9 seconds, measures 40 seconds open and 96 seconds in the tray, then exits. Run this test from elevated PowerShell so the child can launch with its required privileges. Leave it untouched. |
-| `.\bin\Checks.exe audit` (elevated) | Runs disk, preview and bench together. Close other copies of Vigil first. |
+| `.\bin\Checks.exe audit` (elevated) | Checks attribution across three independent trace starts, then runs preview and bench. Uses 1 MiB of temporary test data in total. Close other copies of Vigil first. |
 
 CPU is process time divided by wall time and logical processor count. The benchmark reports working set, private bytes, peak working set since launch and process write I/O. It checks Windows trace buffers, event loss and cleanup separately. It cannot measure whole-laptop energy use.

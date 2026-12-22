@@ -422,11 +422,24 @@ namespace Vigil
             using (var trace = new DiskTrace())
             {
                 trace.Start();
+                CheckTrace("Vigil-Disk-Checks", true);
                 TestWrite();
-                Thread.Sleep(2600);
-                var sample = trace.Take(DateTime.UtcNow.ToFileTimeUtc(), true);
-                Check(!trace.Incomplete && sample.Where(w => w.Pid == self.Id && w.Name == self.ProcessName).Sum(w => w.Bytes) >= TestBytes,
-                          "Write-through disk request missing or wrongly attributed");
+                long end = trace.Now;
+                long due = end - end % WriterHistory.Step + WriterHistory.Step + DiskTrace.DeliveryDelay;
+                while (trace.Now < due) Thread.Sleep(100);
+                var sample = trace.Take(trace.Now);
+                bool partial = trace.Incomplete;
+                // Stop flushes ETW and joins the consumer. Taking a snapshot after
+                // a fixed sleep can miss the final buffer even on a healthy trace.
+                sample.AddRange(trace.Stop());
+                partial |= trace.Incomplete;
+                long started = self.StartTime.ToFileTimeUtc();
+                long attributed = sample.Where(w => w.Pid == self.Id && w.Started == started &&
+                    string.Equals(w.Name, self.ProcessName, StringComparison.OrdinalIgnoreCase)).Sum(w => w.Bytes);
+                Console.WriteLine("Write-through expected={0}B self={1}B total={2}B unknown={3}B system={4}B partial={5}",
+                    TestBytes, attributed, sample.Sum(w => w.Bytes), sample.Where(w => w.Pid == 0).Sum(w => w.Bytes),
+                    sample.Where(w => w.Pid == 4).Sum(w => w.Bytes), partial);
+                Check(!partial && attributed >= TestBytes, "Write-through disk request missing or wrongly attributed");
             }
         }
 
@@ -641,7 +654,9 @@ namespace Vigil
                 Logic();
                 HardwareTests();
                 MeasureTests();
-                if (mode == "disk" || mode == "audit") DiskWriter();
+                if (mode == "disk") DiskWriter();
+                if (mode == "audit")
+                    for (int i = 0; i < 3; i++) DiskWriter();
                 if (mode == "preview" || mode == "audit") Preview();
                 if (admin) CheckTrace("Vigil-Disk-Checks", false);
                 if (mode == "bench" || mode == "audit") Benchmark();
