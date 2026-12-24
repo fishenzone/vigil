@@ -517,6 +517,196 @@ namespace Vigil
             finally { release.SetResult(true); }
         }
 
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+        // DrawToBitmap prints the whole form. On screen, each button receives
+        // WM_PAINT separately and can inherit pixels from a reused WinForms buffer.
+        static void CheckButtonPaint(GlassButton button, Bitmap frame, Point origin)
+        {
+            using (var actual = new Bitmap(button.Width, button.Height))
+            using (var g = Graphics.FromImage(actual))
+            {
+                g.Clear(Color.Magenta);
+                var dc = g.GetHdc();
+                try { SendMessage(button.Handle, 0x000F, dc, IntPtr.Zero); }
+                finally { g.ReleaseHdc(dc); }
+
+                for (int y = 0; y < actual.Height; y += 3)
+                    for (int x = 0; x < actual.Width; x += 3)
+                    {
+                        var expected = frame.GetPixel(origin.X + button.Left + x, origin.Y + button.Top + y);
+                        var pixel = actual.GetPixel(x, y);
+                        if (pixel.R != expected.R || pixel.G != expected.G || pixel.B != expected.B)
+                            throw new Exception("Stale button pixels in " + (button.AccessibleName ?? button.Text) +
+                                " at " + x + "," + y + " expected " + expected + " got " + pixel);
+                    }
+            }
+        }
+
+        static Bitmap Capture(Dashboard app)
+        {
+            // A hidden form can have a handle while all its buttons are still
+            // missing. Force creation, then verify the ink in the rendered image.
+            var buttons = app.Controls.OfType<GlassButton>().ToArray();
+            Check(buttons.Length == 13 && buttons.All(b => b.Handle != IntPtr.Zero), "Missing control");
+            Check(Screen.FromControl(app).WorkingArea.Contains(app.Bounds), "Dashboard starts offscreen");
+            Check(buttons.All(b => app.ClientRectangle.Contains(b.Bounds) &&
+                !buttons.Any(other => b != other && b.Bounds.IntersectsWith(other.Bounds))),
+                "Overlapping or clipped control at " + app.Zoom);
+            using (var frame = new Bitmap(app.Width, app.Height))
+            {
+                app.DrawToBitmap(frame, new Rectangle(Point.Empty, app.Size));
+                var origin = app.PointToScreen(Point.Empty);
+                origin.Offset(-app.Left, -app.Top);
+                var client = new Rectangle(origin, app.ClientSize);
+                Check(new Rectangle(Point.Empty, frame.Size).Contains(client),
+                    "Client " + client + " exceeds capture " + frame.Size);
+                // Right-aligned chart labels and centred buttons must not change
+                // the alignment of later headings, even on a second theme render.
+                foreach (var heading in new[] {new Rectangle(72, 17, 61, 38),
+                    new Rectangle(46, 427, 169, 28), new Rectangle(46, 685, 102, 28)})
+                {
+                    var area = Rectangle.Round(new RectangleF(heading.X*app.Zoom, heading.Y*app.Zoom,
+                        heading.Width*app.Zoom, heading.Height*app.Zoom));
+                    area.Offset(origin);
+                    Check(HasInk(frame, area), "Misplaced heading at " + heading);
+                }
+                foreach (var b in buttons)
+                {
+                    var r = b.Bounds;
+                    r.Offset(origin);
+                    r.Inflate(-r.Width/5, -r.Height/4);
+                    Check(HasInk(frame, r), "Blank control " + (b.AccessibleName ?? b.Text) + " at " + app.Zoom);
+                    CheckButtonPaint(b, frame, origin);
+                }
+                return frame.Clone(client, frame.PixelFormat);
+            }
+        }
+
+        static bool HasInk(Bitmap image, Rectangle area)
+        {
+            // A missing label leaves only the gently shaded face in the centre.
+            int low = 765, high = 0;
+            for (int y = area.Top; y < area.Bottom; y++)
+                for (int x = area.Left; x < area.Right; x++)
+                {
+                    var c = image.GetPixel(x, y);
+                    int sum = c.R + c.G + c.B;
+                    low = Math.Min(low, sum);
+                    high = Math.Max(high, sum);
+                    if (high - low > 140) return true;
+                }
+            return false;
+        }
+
+        static void Example(Dashboard app)
+        {
+            long counter = 0;
+            app.Data.Observe(0, counter, false);
+            int[] rates = { 13,8,8,18,14,14,42,120,152,152,106,38,28,30,18,
+                            15,32,28,75,134,196,171,101,63,38,31,31,52,68,54 };
+            foreach (int rate in rates)
+                app.Data.Observe(app.Data.Now+2, counter += rate*2000000L, false);
+            app.WritersState.History.Add(new[] {
+                new Writer { Pid=8204, Name="postgres", Bytes=2150000000, Slot=WriterHistory.Step },
+                new Writer { Pid=4, Name="System", Bytes=840000000, Slot=WriterHistory.Step },
+                new Writer { Pid=13260, Name="msbuild", Bytes=530000000, Slot=WriterHistory.Step },
+                new Writer { Pid=9812, Name="git", Bytes=180000000, Slot=WriterHistory.Step }
+            }, 60, 30*WriterHistory.Step);
+            app.SelectView(View.Session);
+            app.ApplyReadings(new Readings { CpuC=64, GpuC=43, Cpu=16.2, Gpu=8, UsedRam=18.6,
+                Vram=1.2, DriveC=39, DriveWarning=83, BatteryPercent=80, OnAc=true, BatteryWatts=0 });
+            var live = app.Controls.OfType<GlassButton>().Single(b => b.Text == "Admin required" || b.Text == "Pause live");
+            live.Enabled = live.Active = true;
+            live.Text = "Pause live";
+            Check(!app.TrayVisible && app.Data.Total == 3700000000, "Example state");
+        }
+
+        // Synthetic data only. Do not show the form, start the timer or open an ETW session.
+        static void Design(bool export)
+        {
+            using (var app = new Dashboard(1))
+            {
+                Example(app);
+                foreach (bool dark in new[] {false, true})
+                {
+                    app.ApplyTheme(new Glass(dark, true, false));
+                    using (var image = Capture(app))
+                    {
+                        if (export)
+                            image.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, dark ? "dark.png" : "light.png"),
+                                System.Drawing.Imaging.ImageFormat.Png);
+                        Check(app.Theme.Dark == dark && app.Theme.Transparent && app.Data.Total == 3700000000,
+                            "Theme changed the example data");
+                    }
+                }
+            }
+            if (export) return;
+            using (var app = new Dashboard(.76f))
+            {
+                app.ApplyTheme(new Glass(false, false, false));
+                using (var empty = Capture(app))
+                    Check(!app.Theme.Transparent && !app.Data.HasData, "Empty opaque dashboard");
+                Example(app);
+                app.SelectView(View.Spikes);
+                app.Data.Observe(62, null, false);
+                app.Data.Observe(64, 0, false);
+                app.Data.Observe(66, 10469000000, false);
+                app.ApplyReadings(new Readings { CpuC=99, GpuC=88, Cpu=100, Gpu=99.9, UsedRam=1043.6,
+                    Vram=102.2, DriveC=83, DriveWarning=83, BatteryPercent=100, BatteryWatts=-120 });
+                app.ApplyTheme(new Glass(true, true, true));
+                using (var warning = Capture(app))
+                {
+                    Check(!app.Theme.Transparent && app.Data.HasGaps && app.Data.Recent(900) > History.Limit,
+                        "High contrast, gap and threshold");
+                    float z = app.Zoom;
+                    Check(HasInk(warning, new Rectangle((int)(110*z), (int)(727*z), (int)(46*z), (int)(19*z))),
+                        "Temperature warning needs text in high contrast");
+                }
+            }
+            Check(Dashboard.AlertNote(false, 75).Contains("00:01:15") &&
+                Dashboard.AlertNote(false, 75).Contains("Paused"), "Pausing hid the previous alert");
+            using (var app = new Dashboard(1.5f))
+            {
+                Example(app);
+                app.ApplyTheme(new Glass(false, true, false));
+                using (var scaled = Capture(app))
+                    Check(scaled.Size == app.ClientSize, "Incomplete scaled capture");
+            }
+        }
+
+        static void ExerciseControls(Dashboard app)
+        {
+            var buttons = app.Controls.OfType<GlassButton>().ToArray();
+            var theme = buttons.Single(b => b.Text.Length == 0);
+            bool original = app.Theme.Dark;
+            if (theme.Enabled)
+            {
+                theme.PerformClick();
+                Check(app.Theme.Dark != original, "Theme button");
+                theme.PerformClick();
+                Check(app.Theme.Dark == original, "Restore theme");
+            }
+            foreach (string name in new[] {"Write notifications", "Temperature notifications"})
+            {
+                var toggle = buttons.Single(b => b.AccessibleName == name + " On");
+                toggle.PerformClick();
+                Check(!toggle.Active && toggle.AccessibleName == name + " Off", name + " disable");
+                toggle.PerformClick();
+                Check(toggle.Active && toggle.AccessibleName == name + " On", name + " restore");
+            }
+            foreach (var group in buttons.Where(b => b.Group != null).Select(b => b.Group).Distinct())
+            {
+                var last = group.Last();
+                last.PerformClick();
+                Check(last.Active && group.Count(b => b.Active) == 1, "Selection");
+                var right = Message.Create(last.Handle, 0x100, (IntPtr)Keys.Right, IntPtr.Zero);
+                Check(last.PreProcessMessage(ref right) && group.First().Active && !last.Active &&
+                    app.ActiveControl == group.First(), "Arrow selection and keyboard focus");
+            }
+        }
+
         static void Preview()
         {
             SlowBattery();
@@ -531,6 +721,7 @@ namespace Vigil
                     Check(app.Text == "Vigil" && typeof(Dashboard).Assembly.GetName().Name == "Vigil", "Application identity");
                     Check(app.Data.Samples.Count >= 2 && app.Data.Rate.HasValue, "No live disk data");
                     Check(app.TrayVisible && app.WritersState.Error == null, "Tray or disk reader");
+                    ExerciseControls(app);
                     if (app.WritersState.Elevated) Check(app.WritersState.Top != null, "Missing disk frame");
                     var reading = app.Current;
                     Check(reading != null && reading.Cpu.HasValue && reading.UsedRam > 0, "Hardware polling failed");
@@ -549,14 +740,15 @@ namespace Vigil
                                    System.Drawing.Imaging.ImageFormat.Png);
                     }
                     int countBefore = app.Data.Samples.Count;
-                    app.ToggleMeasurement();
+                    app.Controls.OfType<GlassButton>().Single(b => b.Text == "Measure writes").PerformClick();
                     Check(app.Data.Samples.Count == countBefore, "Measurement changed rate samples");
                     app.SelectRange(900);
                     app.Refresh();
                     app.SelectRange(3600);
                     app.Refresh();
                     app.WindowState = FormWindowState.Minimized;
-                    Check(!app.Visible && app.InTray && app.TrayVisible && app.WritersState.Enabled == app.WritersState.Elevated && app.IntervalMs >= 15000, "Minimize failed");
+                    Check(!app.Visible && app.InTray && !app.HasBackdrop && app.TrayVisible &&
+                        app.WritersState.Enabled == app.WritersState.Elevated && app.IntervalMs >= 15000, "Minimize failed");
                     timer.Interval = app.IntervalMs + 4500;
                     var last = app.Data.Now;
                     var scan = app.WritersState.LastScan;
@@ -577,8 +769,12 @@ namespace Vigil
                             Check(app.WritersState.LastScan > scan && app.WritersState.Enabled &&
                                 app.WritersState.History.Observed(pid, created) >= before + TestBytes, "Tray trace interrupted");
                         app.Restore();
-                        app.ToggleMeasurement();
-                        Check(app.Visible && !app.InTray && app.TrayVisible && app.WritersState.Error == null && app.IntervalMs == 2000, "Restore failed");
+                        app.Controls.OfType<GlassButton>().Single(b => b.Text == "Stop measuring").PerformClick();
+                        CheckRestored(app);
+                        app.Controls.OfType<GlassButton>().Single(b => b.Text == "To tray").PerformClick();
+                        Check(!app.Visible && app.InTray && !app.HasBackdrop, "To tray failed");
+                        app.Restore();
+                        CheckRestored(app);
                         if (app.WritersState.Enabled)
                         {
                             var restored = new Timer { Interval = 9500 };
@@ -604,6 +800,15 @@ namespace Vigil
                 Application.Run(app);
                 Check(done && app.IsDisposed, "Window closed early");
             }
+        }
+
+        static void CheckRestored(Dashboard app)
+        {
+            app.Refresh();
+            Check(app.Visible && IsWindowVisible(app.Handle) && app.WindowState == FormWindowState.Normal &&
+                Screen.FromControl(app).WorkingArea.Contains(app.Bounds), "Window still minimized or offscreen");
+            Check(!app.InTray && app.HasBackdrop && app.TrayVisible && app.WritersState.Error == null &&
+                app.IntervalMs == 2000, "Dashboard did not resume painting and monitoring");
         }
 
         [DllImport("user32.dll")]
@@ -676,17 +881,23 @@ namespace Vigil
             Check(props.BufferCount > 0 && props.Lost == 0 && props.BuffersLost == 0, "ETW buffer loss");
         }
 
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDPIAware();
+
         [STAThread]
         static int Main(string[] args)
         {
+            // Match the system-DPI-aware application manifest in the test host.
+            SetProcessDPIAware();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
                 string mode = args.Length == 0 ? "" : args[0];
+                if (args.Length == 1 && mode == "design") { Design(true); return 0; }
                 if (args.Length > 1 || !new[] {"", "disk", "preview", "bench", "audit"}.Contains(mode))
-                    throw new ArgumentException("Usage: Checks.exe [disk|preview|bench|audit]");
+                    throw new ArgumentException("Usage: Checks.exe [design|disk|preview|bench|audit]");
                 bool admin;
                 using (var scope = new Processes()) admin = scope.Elevated;
                 if (!admin && (mode == "disk" || mode == "bench" || mode == "audit"))
@@ -695,6 +906,7 @@ namespace Vigil
                 Logic();
                 HardwareTests();
                 MeasureTests();
+                Design(false);
                 if (mode == "disk") DiskWriter();
                 if (mode == "audit")
                     for (int i = 0; i < 3; i++) DiskWriter();

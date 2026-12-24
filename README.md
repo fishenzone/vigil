@@ -4,7 +4,7 @@ Vigil is a small Windows dashboard for finding disk write spikes. Measure how mu
 
 ![Vigil dashboard with example disk activity and hardware readings](docs/dashboard.png)
 
-*Example data. Actual sensor availability depends on your hardware.*
+*Example data. [See the same session in dark mode](docs/dashboard-dark.png). Actual sensor availability depends on your hardware.*
 
 ## Run Vigil
 
@@ -18,6 +18,8 @@ On 64-bit Windows with .NET Framework 4.8, open PowerShell in the repository and
 The build uses the Windows .NET Framework compiler and needs no package restore. Only **Vigil.exe** is needed after the build. Windows requests administrator access to trace disk events. Cancelling leaves the app closed.
 
 Minimize to keep monitoring, click the tray icon to restore, or close to discard the session. Vigil keeps its history in RAM, writes no logs and has no network client, startup task or background service. Windows can page memory to disk. The app has no hard memory limit.
+
+Vigil starts in the Windows app theme. Use the moon or sun for a session-only change. The glass effect uses a still background drawn inside Vigil and released in the tray. Turning off Windows transparency or enabling high contrast gives you solid panels. Use **Tab** to focus a control, then **Left** or **Right** to change the chart range or process view.
 
 ## Disk writes by process
 
@@ -46,7 +48,7 @@ The dashboard uses a single system-wide `Vigil-Disk` session. Check for an exist
 Select **Measure writes**, run the planned task, then **Stop measuring**. The footer retains bytes and elapsed time until the next measurement. For database tests, compare that window with existing database counters for transaction logs, temporary files and checkpoints, plus the test runner's restore and seed steps. Other applications and background flushes can contribute to the total.
 
 - Session and measurement totals use raw Windows `\PhysicalDisk(_Total)\Disk Write Bytes/sec` deltas across all physical disks in decimal units. These count host traffic. They cannot measure NAND wear. Gaps over 65 seconds, missing counters, decreasing per-drive or aggregate counters and changes to disk instance names mark totals partial. Restart after drive swaps that might reuse an instance name.
-- Hover over the chart for elapsed time, rate and bytes. Up to one hour stays in memory. The tray notification triggers on crossing 10 GB in 15 minutes using complete intervals only, with a 30-minute cooldown.
+- Hover over the chart for elapsed time, rate and bytes. Up to one hour stays in memory. The dial shows how close the last 15 minutes of writes are to 10 GB. Crossing that threshold in the tray triggers a notification using complete intervals only, with a 30-minute cooldown.
 - Windows can group WSL and Docker writes under host processes. Compare with guest counters before attributing writes to a database.
 
 ## Hardware
@@ -61,7 +63,7 @@ The dashboard samples disk traffic every 2 seconds and processes and hardware ab
 | Disk 0 | Windows storage temperature descriptor, composite sensor and device warning level if available. |
 | Battery | Windows battery estimate and signed battery power. Negative means discharge. AC with 0 W can indicate paused charging. This excludes power supplied directly to the system. |
 
-Temperature warnings appear on the dashboard. The independent toggle controls tray notifications. CPU prompts at 95°C for 60 seconds or 90°C for 120 seconds below 20% CPU usage. GPU prompts at 85°C for 120 seconds. Disk 0 uses its reported warning temperature over 120 seconds of fresh observations. These are reminders with a 30-minute cooldown per sensor. Missing samples interrupt a streak. Windows can suppress notifications.
+**High** marks a current reading of at least 90°C on the CPU, 85°C on the GPU or the reported warning temperature on Disk 0. **Sustained heat** requires a run of high readings. The independent toggle controls tray notifications. CPU prompts at 95°C for 60 seconds or 90°C for 120 seconds below 20% CPU usage. GPU prompts at 85°C for 120 seconds. Disk 0 uses its reported warning temperature over 120 seconds of fresh observations. These are reminders with a 30-minute cooldown per sensor. Missing samples interrupt a streak. Windows can suppress notifications.
 
 ## Development
 
@@ -69,6 +71,7 @@ From this directory in Windows PowerShell, run `.\build.cmd test` to compile int
 
 | Optional check | Effect |
 | --- | --- |
+| `.\build.cmd design` | Renders the dashboard with synthetic readings to `bin\light.png` and `bin\dark.png`. Starts no monitoring or trace. |
 | `.\bin\Checks.exe disk` (elevated) | Writes a 256 KiB local temporary file with write-through, verifies disk attribution to the test process and deletes the file on close. |
 | `.\bin\Checks.exe preview` | Tests a stalled battery source, saves the app window with process names to `bin\preview.png`, checks measurement, chart ranges, tray sampling and restore (including a temporary 256 KiB write when elevated), then exits. |
 | `.\bin\Checks.exe bench` (elevated) | Starts a separate app process, warms up for 9 seconds, measures 40 seconds open and 96 seconds in the tray, then exits. Run this test from elevated PowerShell so the child can launch with its required privileges. Leave it untouched. |
